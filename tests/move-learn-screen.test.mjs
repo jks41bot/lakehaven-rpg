@@ -83,12 +83,17 @@ test('keyboard: arrows move focus, Enter selects then confirms, Esc skips', () =
   ctl.handleKey('ArrowDown');
   ctl.handleKey('ArrowDown');
   assert.equal(ctl.model.focusIndex, 4);
+  assert.equal(ctl.handleKey('Enter').status, 'confirm-replace');
+  assert.deepEqual(mon.moves, ['a', 'b', 'c', 'd']);
+  ctl.handleKey('ArrowLeft'); // dialog focus: Yes
   assert.equal(ctl.handleKey('Enter').status, 'replaced');
   assert.deepEqual(mon.moves, ['a', 'b', 'e', 'd']);
 
   const mon2 = makeMon();
   const ctl2 = MoveLearnScreen.createController(mon2, movesDb, SAMPLE_STAGES[0]);
-  assert.equal(ctl2.handleKey('Escape').status, 'skipped');
+  assert.equal(ctl2.handleKey('Escape').status, 'confirm-skip');
+  assert.equal(ctl2.handleKey('Escape').status, 'cancelled');
+  assert.deepEqual(mon2.pendingMoves, ['e']);
 });
 
 test('keyboard: Replace without a selection and Enter on a locked move do not mutate', () => {
@@ -107,9 +112,12 @@ test('mouse/touch: hover focuses, click selects; invalid target throws', () => {
   assert.equal(ctl.hover(3).index, 3);
   assert.equal(ctl.model.selectedIndex, null);
   assert.equal(ctl.click(3).status, 'selected');
-  assert.equal(ctl.click('confirm').status, 'replaced');
+  assert.equal(ctl.click('confirm').status, 'confirm-replace');
+  assert.equal(ctl.click('dialog-confirm').status, 'replaced');
   assert.throws(() => ctl.hover(9), /Invalid target/);
-  assert.equal(MoveLearnScreen.createController(makeMon(), movesDb, SAMPLE_STAGES[0]).click('skip').status, 'skipped');
+  const ctl2 = MoveLearnScreen.createController(makeMon(), movesDb, SAMPLE_STAGES[0]);
+  assert.equal(ctl2.click('skip').status, 'confirm-skip');
+  assert.equal(ctl2.click('dialog-confirm').status, 'skipped');
 });
 
 test('gamepad: d-pad navigates, A activates, B skips', () => {
@@ -121,7 +129,44 @@ test('gamepad: d-pad navigates, A activates, B skips', () => {
   assert.equal(ctl.handleGamepad(PAD.A).status, 'selected');
   assert.equal(ctl.handleGamepad(PAD.LEFT).index, 1);
   assert.equal(ctl.handleGamepad(99).status, 'ignored');
-  assert.equal(ctl.handleGamepad(PAD.B).status, 'skipped');
+  assert.equal(ctl.handleGamepad(PAD.B).status, 'confirm-skip');
+  assert.equal(ctl.handleGamepad(PAD.B).status, 'cancelled');
+});
+
+test('replace confirmation: prompt names both moves, cancel keeps state, yes replaces', () => {
+  const mon = makeMon();
+  const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);
+  assert.equal(ctl.requestReplace().status, 'needs-selection');
+  assert.equal(ctl.model.dialog, null);
+  ctl.select(2);
+  assert.equal(ctl.requestReplace().status, 'confirm-replace');
+  const html = ctl.render();
+  assert.match(html, /role="alertdialog"/);
+  assert.match(html, /Forget Growl and learn Flare Blitz\?/);
+  assert.equal(ctl.select(0).status, 'dialog-open');
+  assert.equal(ctl.click('skip').status, 'dialog-open');
+  assert.equal(ctl.cancelDialog().status, 'cancelled');
+  assert.deepEqual(mon.moves, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(mon.pendingMoves, ['e']);
+  assert.doesNotMatch(ctl.render(), /alertdialog/);
+  ctl.requestReplace();
+  assert.equal(ctl.acceptDialog().status, 'replaced');
+  assert.deepEqual(mon.moves, ['a', 'b', 'e', 'd']);
+  assert.throws(() => ctl.acceptDialog(), /No confirmation dialog/);
+});
+
+test('skip confirmation: defaults to cancel, yes skips and leaves moves unchanged', () => {
+  const mon = makeMon();
+  const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);
+  assert.equal(ctl.requestSkip().status, 'confirm-skip');
+  assert.match(ctl.render(), /Skip learning Flare Blitz\?/);
+  assert.equal(ctl.handleKey('Enter').status, 'cancelled');
+  assert.deepEqual(mon.pendingMoves, ['e']);
+  ctl.requestSkip();
+  assert.equal(ctl.handleKey('ArrowLeft').index, 0);
+  assert.equal(ctl.handleKey('Enter').status, 'skipped');
+  assert.deepEqual(mon.moves, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(mon.pendingMoves, []);
 });
 
 test('accessibility: roles, labels, tabindex and focus style are rendered', () => {

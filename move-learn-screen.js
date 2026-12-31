@@ -65,7 +65,8 @@
       moves: mon.moves.map((id, i) => ({ ...moveCard(id, movesDb, mon), disabled: forget[i].disabled, reason: forget[i].reason })),
       newMove: moveCard(mon.pendingMoves[0], movesDb, null),
       selectedIndex: null,
-      focusIndex: 0
+      focusIndex: 0,
+      dialog: null
     };
   }
 
@@ -120,7 +121,22 @@
       `<div class="move-new"><h3>Learn</h3>${renderCard(model.newMove, 'data-slot="new"')}</div>` +
       `<div class="move-current"><h3>Forget</h3>${current}</div>` +
       `<div class="move-actions"><button data-action="confirm"${a11yAttrs(model, n)}>Replace</button> <button data-action="skip"${a11yAttrs(model, n + 1)}>Skip</button></div>` +
+      renderDialog(model) +
       `</div>`;
+  }
+
+  function renderDialog(model) {
+    const d = model.dialog;
+    if (!d) return "";
+    const newName = model.newMove.name;
+    const message = d.type === "replace"
+      ? `Forget ${model.moves[model.selectedIndex].name} and learn ${newName}?`
+      : `Skip learning ${newName}?`;
+    const btn = (action, label, i) =>
+      `<button data-action="${action}" role="button" tabindex="${d.focusIndex === i ? 0 : -1}"${d.focusIndex === i ? ' data-focused="true"' : ""}>${label}</button>`;
+    return `<div class="move-dialog" data-dialog="${d.type}" role="alertdialog" aria-modal="true" aria-label="${escapeHtml(message)}">` +
+      `<p>${escapeHtml(message)}</p>` +
+      `${btn("dialog-confirm", "Yes", 0)} ${btn("dialog-cancel", "No", 1)}</div>`;
   }
 
   // Interaction controller: select a move to forget, then confirm or skip.
@@ -130,17 +146,41 @@
     const parseTarget = (t) => t === "confirm" ? model.moves.length : t === "skip" ? model.moves.length + 1 : t;
 
     function activate(index) {
-      if (index === model.moves.length) {
-        if (model.selectedIndex === null) return { status: "needs-selection" };
-        return ctl.confirm();
-      }
-      if (index === model.moves.length + 1) return ctl.skip();
+      if (index === model.moves.length) return ctl.requestReplace();
+      if (index === model.moves.length + 1) return ctl.requestSkip();
       return ctl.select(index);
+    }
+
+    function activateDialog(i) {
+      return i === 0 ? ctl.acceptDialog() : ctl.cancelDialog();
     }
 
     const ctl = {
       model,
       render: () => renderHtml(model),
+      // Confirmation prompts. Replace/Skip open a dialog; nothing changes until
+      // acceptDialog(). The dialog defaults its focus to Cancel (index 1).
+      requestReplace() {
+        if (model.selectedIndex === null) return { status: "needs-selection" };
+        model.dialog = { type: "replace", focusIndex: 1 };
+        return { status: "confirm-replace", index: model.selectedIndex };
+      },
+      requestSkip() {
+        model.dialog = { type: "skip", focusIndex: 1 };
+        return { status: "confirm-skip" };
+      },
+      acceptDialog() {
+        if (!model.dialog) throw new Error("No confirmation dialog is open");
+        const type = model.dialog.type;
+        const res = type === "replace" ? ctl.confirm() : ctl.skip();
+        model.dialog = null;
+        return res;
+      },
+      cancelDialog() {
+        if (!model.dialog) throw new Error("No confirmation dialog is open");
+        model.dialog = null;
+        return { status: "cancelled" };
+      },
       // Move focus by delta, clamped to the focusable targets.
       moveFocus(delta) {
         model.focusIndex = Math.max(0, Math.min(total - 1, model.focusIndex + delta));
@@ -148,37 +188,64 @@
       },
       // Keyboard: arrows move focus, Enter/Space activate, Escape skips.
       handleKey(key) {
+        if (model.dialog) {
+          switch (key) {
+            case "ArrowUp": case "ArrowLeft": case "ArrowDown": case "ArrowRight":
+              model.dialog.focusIndex = 1 - model.dialog.focusIndex;
+              return { status: "focused", index: model.dialog.focusIndex };
+            case "Enter": case " ": return activateDialog(model.dialog.focusIndex);
+            case "Escape": return ctl.cancelDialog();
+            default: return { status: "ignored" };
+          }
+        }
         switch (key) {
           case "ArrowUp": case "ArrowLeft": return ctl.moveFocus(-1);
           case "ArrowDown": case "ArrowRight": return ctl.moveFocus(1);
           case "Enter": case " ": return activate(model.focusIndex);
-          case "Escape": return ctl.skip();
+          case "Escape": return ctl.requestSkip();
           default: return { status: "ignored" };
         }
       },
       // Gamepad: d-pad moves focus, A activates, B skips.
       handleGamepad(button) {
+        if (model.dialog) {
+          switch (button) {
+            case PAD.UP: case PAD.LEFT: case PAD.DOWN: case PAD.RIGHT:
+              model.dialog.focusIndex = 1 - model.dialog.focusIndex;
+              return { status: "focused", index: model.dialog.focusIndex };
+            case PAD.A: return activateDialog(model.dialog.focusIndex);
+            case PAD.B: return ctl.cancelDialog();
+            default: return { status: "ignored" };
+          }
+        }
         switch (button) {
           case PAD.UP: case PAD.LEFT: return ctl.moveFocus(-1);
           case PAD.DOWN: case PAD.RIGHT: return ctl.moveFocus(1);
           case PAD.A: return activate(model.focusIndex);
-          case PAD.B: return ctl.skip();
+          case PAD.B: return ctl.requestSkip();
           default: return { status: "ignored" };
         }
       },
       // Mouse hover only moves focus; click/tap focuses and activates.
       // target: slot index, "confirm" or "skip".
       hover(target) {
+        if (model.dialog) {
+          if (target !== "dialog-confirm" && target !== "dialog-cancel") return { status: "dialog-open" };
+          model.dialog.focusIndex = target === "dialog-confirm" ? 0 : 1;
+          return { status: "focused", index: model.dialog.focusIndex };
+        }
         const i = parseTarget(target);
         if (!Number.isInteger(i) || i < 0 || i >= total) throw new Error("Invalid target");
         model.focusIndex = i;
         return { status: "focused", index: i };
       },
       click(target) {
-        ctl.hover(target);
+        const res = ctl.hover(target);
+        if (model.dialog) return res.status === "dialog-open" ? res : activateDialog(model.dialog.focusIndex);
         return activate(model.focusIndex);
       },
       select(index) {
+        if (model.dialog) return { status: "dialog-open" };
         if (!Number.isInteger(index) || index < 0 || index >= model.moves.length) throw new Error("Invalid move slot");
         if (model.moves[index].disabled) return { status: "disabled", reason: model.moves[index].reason };
         model.selectedIndex = index;
