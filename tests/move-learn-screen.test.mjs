@@ -70,6 +70,74 @@ test('non-forgettable moves are disabled and cannot be selected', () => {
   assert.throws(() => ctl.select(9), /Invalid move slot/);
 });
 
+test('keyboard: arrows move focus, Enter selects then confirms, Esc skips', () => {
+  const mon = makeMon();
+  const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);
+  assert.match(ctl.render(), /data-focused="true"/);
+  assert.equal(ctl.handleKey('ArrowUp').index, 0);
+  ctl.handleKey('ArrowDown');
+  ctl.handleKey('ArrowRight');
+  assert.equal(ctl.model.focusIndex, 2);
+  assert.equal(ctl.handleKey('Enter').status, 'selected');
+  assert.equal(ctl.handleKey('x').status, 'ignored');
+  ctl.handleKey('ArrowDown');
+  ctl.handleKey('ArrowDown');
+  assert.equal(ctl.model.focusIndex, 4);
+  assert.equal(ctl.handleKey('Enter').status, 'replaced');
+  assert.deepEqual(mon.moves, ['a', 'b', 'e', 'd']);
+
+  const mon2 = makeMon();
+  const ctl2 = MoveLearnScreen.createController(mon2, movesDb, SAMPLE_STAGES[0]);
+  assert.equal(ctl2.handleKey('Escape').status, 'skipped');
+});
+
+test('keyboard: Replace without a selection and Enter on a locked move do not mutate', () => {
+  const mon = makeMon();
+  const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);
+  ctl.click('confirm');
+  assert.deepEqual(mon.moves, ['a', 'b', 'c', 'd']);
+  assert.equal(ctl.click('confirm').status, 'needs-selection');
+  ctl.hover(1);
+  assert.equal(ctl.handleKey('Enter').status, 'disabled');
+});
+
+test('mouse/touch: hover focuses, click selects; invalid target throws', () => {
+  const mon = makeMon();
+  const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);
+  assert.equal(ctl.hover(3).index, 3);
+  assert.equal(ctl.model.selectedIndex, null);
+  assert.equal(ctl.click(3).status, 'selected');
+  assert.equal(ctl.click('confirm').status, 'replaced');
+  assert.throws(() => ctl.hover(9), /Invalid target/);
+  assert.equal(MoveLearnScreen.createController(makeMon(), movesDb, SAMPLE_STAGES[0]).click('skip').status, 'skipped');
+});
+
+test('gamepad: d-pad navigates, A activates, B skips', () => {
+  const { PAD } = MoveLearnScreen;
+  const mon = makeMon();
+  const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);
+  ctl.handleGamepad(PAD.DOWN);
+  ctl.handleGamepad(PAD.DOWN);
+  assert.equal(ctl.handleGamepad(PAD.A).status, 'selected');
+  assert.equal(ctl.handleGamepad(PAD.LEFT).index, 1);
+  assert.equal(ctl.handleGamepad(99).status, 'ignored');
+  assert.equal(ctl.handleGamepad(PAD.B).status, 'skipped');
+});
+
+test('accessibility: roles, labels, tabindex and focus style are rendered', () => {
+  const ctl = MoveLearnScreen.createController(makeMon(), movesDb, SAMPLE_STAGES[0]);
+  ctl.handleKey('ArrowDown');
+  const html = ctl.render();
+  assert.match(html, /role="group" aria-label="Learn Flare Blitz"/);
+  assert.equal((html.match(/role="button"/g) || []).length, 6);
+  assert.equal((html.match(/tabindex="0"/g) || []).length, 1);
+  assert.match(html, /aria-label="Forget Ember, Fire Special/);
+  assert.match(html, /aria-disabled="true"/);
+  assert.match(html, /Locked:/);
+  assert.match(html, /aria-label="Skip learning Flare Blitz"/);
+  assert.match(MoveLearnScreen.FOCUS_CSS, /data-focused/);
+});
+
 test('skip leaves moves unchanged; no pending move throws', () => {
   const mon = makeMon();
   const ctl = MoveLearnScreen.createController(mon, movesDb, SAMPLE_STAGES[0]);

@@ -64,8 +64,35 @@
       header: EvolutionStages.buildHeader(stage),
       moves: mon.moves.map((id, i) => ({ ...moveCard(id, movesDb, mon), disabled: forget[i].disabled, reason: forget[i].reason })),
       newMove: moveCard(mon.pendingMoves[0], movesDb, null),
-      selectedIndex: null
+      selectedIndex: null,
+      focusIndex: 0
     };
+  }
+
+  // Visible focus style for the screen; include in the page stylesheet.
+  const FOCUS_CSS = ".move-learn-screen [data-focused=\"true\"]{outline:3px solid #ffd54a;outline-offset:2px}" +
+    ".move-learn-screen [data-selected=\"true\"]{background:rgba(255,213,74,.2)}" +
+    ".move-learn-screen [data-disabled=\"true\"]{opacity:.5}";
+
+  // Gamepad button indices (standard mapping).
+  const PAD = { A: 0, B: 1, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
+
+  function targetLabel(model, i) {
+    const n = model.moves.length;
+    if (i === n) return "Replace the selected move with " + model.newMove.name;
+    if (i === n + 1) return "Skip learning " + model.newMove.name;
+    const c = model.moves[i];
+    return `Forget ${c.name}, ${c.type} ${c.category}, power ${c.power}, accuracy ${c.accuracy}, PP ${c.pp}` +
+      (c.disabled ? `. Locked: ${c.reason}` : "");
+  }
+
+  function a11yAttrs(model, i) {
+    const focused = model.focusIndex === i;
+    const extra = i < model.moves.length
+      ? ` aria-disabled="${model.moves[i].disabled ? "true" : "false"}" aria-pressed="${model.selectedIndex === i ? "true" : "false"}"`
+      : "";
+    return ` role="button" tabindex="${focused ? 0 : -1}" aria-label="${escapeHtml(targetLabel(model, i))}"` +
+      `${focused ? ' data-focused="true"' : ""}${extra}`;
   }
 
   function renderCard(card, attrs, extra) {
@@ -83,24 +110,74 @@
   function renderHtml(model) {
     const current = model.moves.map((card, i) => {
       const selected = model.selectedIndex === i;
-      const attrs = `data-slot="${i}"${card.disabled ? ' data-disabled="true"' : ""}${selected ? ' data-selected="true"' : ""}`;
+      const attrs = `data-slot="${i}"${card.disabled ? ' data-disabled="true"' : ""}${selected ? ' data-selected="true"' : ""}${a11yAttrs(model, i)}`;
       const note = card.disabled ? `<div class="move-lock">${escapeHtml(card.reason)}</div>` : "";
       return renderCard(card, attrs, note);
     }).join("");
-    return `<div class="move-learn-screen">` +
+    const n = model.moves.length;
+    return `<div class="move-learn-screen" role="group" aria-label="Learn ${escapeHtml(model.newMove.name)}">` +
       `<div class="creature-header">${escapeHtml(model.header)}</div>` +
       `<div class="move-new"><h3>Learn</h3>${renderCard(model.newMove, 'data-slot="new"')}</div>` +
       `<div class="move-current"><h3>Forget</h3>${current}</div>` +
-      `<div class="move-actions"><button data-action="confirm">Replace</button> <button data-action="skip">Skip</button></div>` +
+      `<div class="move-actions"><button data-action="confirm"${a11yAttrs(model, n)}>Replace</button> <button data-action="skip"${a11yAttrs(model, n + 1)}>Skip</button></div>` +
       `</div>`;
   }
 
   // Interaction controller: select a move to forget, then confirm or skip.
   function createController(mon, movesDb, stage) {
     const model = buildModel(mon, movesDb, stage);
-    return {
+    const total = model.moves.length + 2; // move slots, Replace, Skip
+    const parseTarget = (t) => t === "confirm" ? model.moves.length : t === "skip" ? model.moves.length + 1 : t;
+
+    function activate(index) {
+      if (index === model.moves.length) {
+        if (model.selectedIndex === null) return { status: "needs-selection" };
+        return ctl.confirm();
+      }
+      if (index === model.moves.length + 1) return ctl.skip();
+      return ctl.select(index);
+    }
+
+    const ctl = {
       model,
       render: () => renderHtml(model),
+      // Move focus by delta, clamped to the focusable targets.
+      moveFocus(delta) {
+        model.focusIndex = Math.max(0, Math.min(total - 1, model.focusIndex + delta));
+        return { status: "focused", index: model.focusIndex };
+      },
+      // Keyboard: arrows move focus, Enter/Space activate, Escape skips.
+      handleKey(key) {
+        switch (key) {
+          case "ArrowUp": case "ArrowLeft": return ctl.moveFocus(-1);
+          case "ArrowDown": case "ArrowRight": return ctl.moveFocus(1);
+          case "Enter": case " ": return activate(model.focusIndex);
+          case "Escape": return ctl.skip();
+          default: return { status: "ignored" };
+        }
+      },
+      // Gamepad: d-pad moves focus, A activates, B skips.
+      handleGamepad(button) {
+        switch (button) {
+          case PAD.UP: case PAD.LEFT: return ctl.moveFocus(-1);
+          case PAD.DOWN: case PAD.RIGHT: return ctl.moveFocus(1);
+          case PAD.A: return activate(model.focusIndex);
+          case PAD.B: return ctl.skip();
+          default: return { status: "ignored" };
+        }
+      },
+      // Mouse hover only moves focus; click/tap focuses and activates.
+      // target: slot index, "confirm" or "skip".
+      hover(target) {
+        const i = parseTarget(target);
+        if (!Number.isInteger(i) || i < 0 || i >= total) throw new Error("Invalid target");
+        model.focusIndex = i;
+        return { status: "focused", index: i };
+      },
+      click(target) {
+        ctl.hover(target);
+        return activate(model.focusIndex);
+      },
       select(index) {
         if (!Number.isInteger(index) || index < 0 || index >= model.moves.length) throw new Error("Invalid move slot");
         if (model.moves[index].disabled) return { status: "disabled", reason: model.moves[index].reason };
@@ -115,7 +192,8 @@
         return MoveLearn.resolvePending(mon, "skip", null, movesDb);
       }
     };
+    return ctl;
   }
 
-  return { buildModel, renderHtml, createController, escapeHtml };
+  return { buildModel, renderHtml, createController, escapeHtml, FOCUS_CSS, PAD };
 });
