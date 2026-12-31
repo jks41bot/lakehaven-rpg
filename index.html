@@ -921,6 +921,7 @@
   <div id="curtain"></div>
 </div>
 
+<script src="move-learn.js"></script>
 <script>
 (() => {
 "use strict";
@@ -1272,14 +1273,27 @@ function recalcStatsForLevel(mon) {
   mon.hp = Math.min(mon.maxHp, mon.hp + (mon.maxHp - oldMax));
   mon.sp = Math.min(mon.maxSp, mon.sp + 10);
   // Unlock new moves
-  const newly = [];
-  sp.moves.forEach((m, i) => {
-    if (sp.unlockLv[i] <= mon.lv && !mon.moves.includes(m) && mon.moves.length < 4) {
-      mon.moves.push(m);
-      newly.push(MOVES[m].name);
-    }
-  });
-  return newly;
+  // Auto-learn while under 4 moves; otherwise queue in mon.pendingMoves
+  return window.MoveLearn.enqueueNewMoves(mon, sp, MOVES).learned.map(m => MOVES[m].name);
+}
+
+// Walk the pending-move queue one entry at a time (learn / replace / skip).
+async function promptPendingMoves(mon) {
+  while (mon.pendingMoves && mon.pendingMoves.length) {
+    const moveId = mon.pendingMoves[0];
+    const choice = await new Promise(resolve => {
+      const actions = mon.moves.map((m, i) => ({
+        label: `Forget ${MOVES[m].name}`, cls: "",
+        action: () => { closeDialogue(); resolve({ action: "learn", opts: { replaceIndex: i } }); }
+      }));
+      actions.push({ label: "Skip", cls: "btn-danger", action: () => { closeDialogue(); resolve({ action: "skip" }); } });
+      openDialogue(mon.name, `${mon.name} can learn ${MOVES[moveId].name}, but already knows 4 moves. Forget one?`, actions);
+    });
+    const res = window.MoveLearn.resolvePending(mon, choice.action, choice.opts, MOVES);
+    saveGame(true);
+    if (res.status === "replaced") toast(`${mon.name} forgot ${MOVES[res.forgotten].name} and learned ${MOVES[moveId].name}!`);
+    else if (res.status === "skipped") toast(`${mon.name} did not learn ${MOVES[moveId].name}.`);
+  }
 }
 
 function getEffectiveStat(mon, key) {
@@ -3814,6 +3828,7 @@ async function checkBattleEnd() {
     updateBattleUI();
     await wait(850);
     if (lvMsg) { setBattleLog(lvMsg); await wait(950); }
+    await promptPendingMoves(p);
 
     // Next enemy spirit?
     const nextE = battle.enemyTeam.findIndex(m => m.hp > 0);
