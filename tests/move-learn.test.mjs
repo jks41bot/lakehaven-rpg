@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { enqueueNewMoves, resolvePending, DEFAULT_MAX_PP } = require('../move-learn.js');
+const { enqueueNewMoves, resolvePending, getForgetOptions, DEFAULT_MAX_PP } = require('../move-learn.js');
 
 const species = {
   moves: ['a', 'b', 'c', 'd', 'e', 'f'],
@@ -94,6 +94,27 @@ test('queue resolves sequentially and survives a JSON save round-trip', () => {
   assert.equal(resolvePending(reloaded, 'skip', null, movesDb).status, 'skipped');
   assert.deepEqual(reloaded.pendingMoves, []);
   assert.equal(resolvePending(reloaded, 'skip', null, movesDb).status, 'empty');
+});
+
+test('non-forgettable moves are disabled and cannot be replaced', () => {
+  const db = { ...movesDb, b: { nonForgettable: true } };
+  const m = mon(7, ['a', 'b', 'c', 'd']);
+  m.pp = { b: 3 };
+  enqueueNewMoves(m, species, db);
+
+  const opts = getForgetOptions(m, db);
+  assert.equal(opts[1].disabled, true);
+  assert.match(opts[1].reason, /cannot be forgotten/);
+  assert.equal(opts[0].disabled, false);
+
+  const res = resolvePending(m, 'learn', { replaceIndex: 1 }, db);
+  assert.equal(res.status, 'disabled');
+  assert.match(res.reason, /cannot be forgotten/);
+  assert.deepEqual(m.moves, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(m.pendingMoves, ['e']);
+  assert.equal(m.pp.b, 3);
+
+  assert.equal(resolvePending(m, 'learn', { replaceIndex: 0 }, db).status, 'replaced');
 });
 
 test('learn with a free slot appends; unknown action throws', () => {

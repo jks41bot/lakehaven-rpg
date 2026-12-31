@@ -33,6 +33,21 @@
     mon.pp[moveId] = (def && def.pp) || DEFAULT_MAX_PP;
   }
 
+  // Moves flagged `nonForgettable` in the moves db can never be replaced.
+  function forgetLock(moveId, movesDb) {
+    const def = movesDb && movesDb[moveId];
+    if (def && def.nonForgettable) {
+      return { disabled: true, reason: `${moveId} cannot be forgotten.` };
+    }
+    return { disabled: false, reason: null };
+  }
+
+  // Forget choices for the UI: one entry per known move, with a disabled
+  // state and explanation for non-forgettable moves.
+  function getForgetOptions(mon, movesDb) {
+    return mon.moves.map((moveId, index) => ({ index, moveId, ...forgetLock(moveId, movesDb) }));
+  }
+
   // Learn every species move unlocked at mon.lv. Moves that fit are learned
   // immediately; the rest are appended to mon.pendingMoves in unlock order.
   function enqueueNewMoves(mon, species, movesDb) {
@@ -86,6 +101,10 @@
       throw new Error("Invalid replaceIndex: a move to forget is required when knowing 4 moves");
     }
     const forgotten = mon.moves[idx];
+    const lock = forgetLock(forgotten, movesDb);
+    if (lock.disabled) {
+      return { status: "disabled", moveId, forgotten, reason: lock.reason };
+    }
     mon.moves[idx] = moveId;
     if (mon.pp) delete mon.pp[forgotten];
     resetPP(mon, moveId, movesDb);
@@ -93,5 +112,5 @@
     return { status: "replaced", moveId, forgotten };
   }
 
-  return { MAX_MOVES, DEFAULT_MAX_PP, resetPP, enqueueNewMoves, resolvePending };
+  return { MAX_MOVES, DEFAULT_MAX_PP, resetPP, forgetLock, getForgetOptions, enqueueNewMoves, resolvePending };
 });
